@@ -5,6 +5,7 @@ import type { AuthChangeEvent, Session, User } from '@supabase/supabase-js'
 import { addBogotaMonths, bogotaDateTimeInput, bogotaDateTimeToIso, bogotaKey, bogotaMonthGrid, bogotaParts } from './lib/bogota'
 import { attachMeetingLinks, cancelRegistration, createEvent, demoEvents, getEvents, getLocalOrganizerId, getLocalRegistrations, getMyRegistrations, registerForEvent } from './lib/events'
 import { isSupabaseConfigured, supabase } from './lib/supabase'
+import { proposalById, proposals, readProposalId, type ProposalId } from './lib/proposals'
 import { nextFavoriteIds, readFavoriteIds, toUserMessage, validateEventDraft } from './lib/validate'
 import type { CommunityEvent, EventCategory, EventMode, NewEventInput } from './types'
 
@@ -13,6 +14,7 @@ type Toast = { text: string; kind: 'success' | 'error' } | null
 const categories: Array<'Todo' | EventCategory> = ['Todo', 'Comunidad', 'Taller', 'Reunión', 'Cultura', 'Aprendizaje']
 const weekdays = ['LUN', 'MAR', 'MIÉ', 'JUE', 'VIE', 'SÁB', 'DOM']
 const FAVORITES_KEY = 'agenda-comun-favorites-v1'
+const PROPOSAL_KEY = 'agenda-comun-proposal'
 
 const dateLabel = (value: string, options: Intl.DateTimeFormatOptions = { weekday: 'short', day: 'numeric', month: 'short' }) =>
   new Intl.DateTimeFormat('es-CO', { timeZone: 'America/Bogota', ...options }).format(new Date(value))
@@ -48,7 +50,11 @@ function App() {
   const [user, setUser] = useState<User | null>(null)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [retrying, setRetrying] = useState(false)
+  const [proposalId, setProposalId] = useState<ProposalId>(() => readProposalId(localStorage.getItem(PROPOSAL_KEY)))
   const localOrganizerId = useMemo(() => getLocalOrganizerId(), [])
+  const proposal = proposalById(proposalId)
 
   function notify(text: string, kind: 'success' | 'error' = 'success') {
     setToast({ text, kind })
@@ -60,6 +66,7 @@ function App() {
     setEvents(withLinks)
     if (isSupabaseConfigured) setRegistrations(currentUser ? await getMyRegistrations(currentUser.id) : [])
     else setRegistrations(getLocalRegistrations())
+    setLoadError(null)
   }
 
   useEffect(() => {
@@ -75,8 +82,10 @@ function App() {
         await loadAgenda(sessionUser)
       } catch (error) {
         if (!alive) return
+        const message = toUserMessage(error, 'No pudimos cargar Supabase. Mostramos la agenda de demostración.')
         setEvents(demoEvents.map((event) => ({ ...event })))
-        notify(toUserMessage(error, 'No pudimos cargar Supabase. Mostramos la agenda de demostración.'), 'error')
+        setLoadError(message)
+        notify(message, 'error')
       } finally {
         if (alive) setLoading(false)
       }
@@ -186,6 +195,29 @@ function App() {
     else notify('Sesión cerrada.')
   }
 
+  function chooseProposal(id: ProposalId) {
+    setProposalId(id)
+    try {
+      localStorage.setItem(PROPOSAL_KEY, id)
+    } catch {
+      notify('No pudimos recordar esa opción en este navegador.', 'error')
+    }
+  }
+
+  async function retryLoad() {
+    setRetrying(true)
+    try {
+      await loadAgenda(user)
+      notify('La agenda volvió a cargar.')
+    } catch (error) {
+      const message = toUserMessage(error, 'Seguimos sin conexión. La agenda visible no se borró.')
+      setLoadError(message)
+      notify(message, 'error')
+    } finally {
+      setRetrying(false)
+    }
+  }
+
   function openTab(next: Tab) {
     setTab(next)
     setMobileNavOpen(false)
@@ -223,13 +255,16 @@ function App() {
       {!isSupabaseConfigured && (
         <p className="config-banner" role="status">Modo demostración en este navegador. Para la agenda compartida, pega en <code>.env.local</code> la URL del proyecto y la clave publishable. No uses la clave secreta.</p>
       )}
+      {loadError && (
+        <p className="config-banner load-error" role="alert">{loadError} <button type="button" onClick={() => void retryLoad()} disabled={retrying}>{retrying ? 'Reintentando…' : 'Reintentar'}</button></p>
+      )}
 
       <main id="inicio">
         <section className="hero-grid">
           <div className="hero-copy">
             <p className="eyebrow"><span className="eyebrow-square" /> ARCHIVO COMUNITARIO <span className="eyebrow-rule" /> <span>BOGOTÁ / 04°36′ N</span></p>
-            <h1>El tiempo compartido, en un solo registro.</h1>
-            <p className="hero-lede">Calendario, cupos y enlaces de reunión para la comunidad. Lo presencial y lo virtual conviven en la misma agenda, sin cuentas externas inventadas.</p>
+            <h1>{proposal.slogan}</h1>
+            <p className="hero-lede">{proposal.detail}</p>
             <div className="hero-actions">
               <button className="button-dark" type="button" onClick={() => { setTab('eventos'); document.getElementById('agenda-content')?.scrollIntoView({ behavior: 'smooth' }) }}>Ver encuentros <ArrowRight size={16} /></button>
               <p className="hero-note"><span className="status-pulse" /> {events.length} eventos en el registro</p>
@@ -243,6 +278,26 @@ function App() {
               <span className="art-serial">ZONA AMERICA/BOGOTA · UTC−05</span>
             </div>
           </div>
+        </section>
+
+        <section className="proposal-section" aria-labelledby="proposal-title">
+          <div className="section-heading">
+            <div>
+              <p className="eyebrow"><span className="eyebrow-square" /> LA PROPUESTA</p>
+              <h2 id="proposal-title">Tres alcances. Un solo registro.</h2>
+            </div>
+          </div>
+          <div className="proposal-grid" role="radiogroup" aria-label="Opciones de la agenda">
+            {proposals.map((item) => (
+              <button key={item.id} className={item.id === proposalId ? 'proposal-card is-selected' : 'proposal-card'} type="button" role="radio" aria-checked={item.id === proposalId} onClick={() => chooseProposal(item.id)}>
+                <span className="panel-kicker">{item.kicker} {item.ready ? '· EN MARCHA' : '· SIGUIENTE'}</span>
+                <strong>{item.name}</strong>
+                <em>{item.slogan}</em>
+                <span>{item.detail}</span>
+              </button>
+            ))}
+          </div>
+          <p className="proposal-note">{proposal.includes}</p>
         </section>
 
         <section className="agenda-section" id="agenda-content">
@@ -448,7 +503,7 @@ function CreateEventModal({ onClose, onSubmit, onError }: { onClose: () => void;
   const [meetingUrl, setMeetingUrl] = useState('')
   const [capacity, setCapacity] = useState('')
   const categoriesForSelect: EventCategory[] = ['Comunidad', 'Taller', 'Reunión', 'Cultura', 'Aprendizaje']
-  const minStart = localDateTimeValue(new Date(Date.now() + 5 * 60 * 1000))
+  const minStart = bogotaDateTimeInput(new Date(Date.now() + 5 * 60 * 1000))
 
   async function submit(event: FormEvent) {
     event.preventDefault()
@@ -482,7 +537,7 @@ function CreateEventModal({ onClose, onSubmit, onError }: { onClose: () => void;
     <ModalFrame titleId="create-title" onClose={onClose} wide>
       <div className="modal-topline"><p className="panel-kicker">NUEVO REGISTRO</p><button className="icon-button" type="button" aria-label="Cerrar publicación" onClick={onClose}><X size={18} /></button></div>
       <h2 id="create-title">Publicar un encuentro</h2>
-      <p className="modal-intro">Los campos con asterisco son obligatorios. Las fechas se interpretan en la hora de este dispositivo y se guardan en hora universal.</p>
+      <p className="modal-intro">Los campos con asterisco son obligatorios. Las fechas usan la hora de Bogotá y se guardan en hora universal.</p>
       <form className="event-form" onSubmit={submit} noValidate>
         <label className="span-two">Nombre del evento *
           <input autoFocus maxLength={90} value={title} aria-invalid={Boolean(errors.title)} aria-describedby={errors.title ? 'err-title' : undefined} onChange={(event) => setTitle(event.target.value)} placeholder="Taller abierto de archivo barrial" />
@@ -644,10 +699,6 @@ function EventModal({ event, isFavorite, isRegistered, canSeeMeeting, busy, onCl
       </div>
     </ModalFrame>
   )
-}
-
-function localDateTimeValue(date: Date) {
-  return bogotaDateTimeInput(date)
 }
 
 export default App

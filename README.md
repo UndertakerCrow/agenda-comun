@@ -12,8 +12,11 @@ La interfaz usa fuentes del sistema, sin CDN externo, para que la página no dep
 
 ```bash
 npm install
+npm test
 npm run dev
 ```
+
+`npm test` comprueba fechas de Bogotá, nombres, enlaces, favoritos y las tres opciones de la propuesta.
 
 Abre la dirección que muestra Vite, normalmente `http://localhost:5173`.
 
