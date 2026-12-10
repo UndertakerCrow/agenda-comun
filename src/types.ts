@@ -10,12 +10,14 @@ export type CommunityEvent = {
   startsAt: string
   endsAt: string
   organizer: string
+  organizerId: string | null
   location: string | null
   meetingUrl: string | null
+  hasMeetingLink: boolean
   capacity: number | null
   attendeeCount: number
   status: 'published' | 'cancelled'
   accent: 'mint' | 'lavender' | 'amber' | 'blue'
 }
 
-export type NewEventInput = Omit<CommunityEvent, 'id' | 'attendeeCount' | 'status' | 'accent'>
+export type NewEventInput = Omit<CommunityEvent, 'id' | 'attendeeCount' | 'status' | 'accent' | 'organizerId' | 'hasMeetingLink'>
