@@ -5,7 +5,8 @@ import type { AuthChangeEvent, Session, User } from '@supabase/supabase-js'
 import { addBogotaMonths, bogotaDateTimeInput, bogotaDateTimeToIso, bogotaKey, bogotaMonthGrid, bogotaParts } from './lib/bogota'
 import { attachMeetingLinks, cancelRegistration, createEvent, demoEvents, getEvents, getLocalOrganizerId, getLocalRegistrations, getMyRegistrations, registerForEvent } from './lib/events'
 import { isSupabaseConfigured, supabase } from './lib/supabase'
-import { proposalById, proposals, readProposalId, type ProposalId } from './lib/proposals'
+import { buildIcs, icsFileName } from './lib/ics'
+import { eventMatchesProposal, proposalById, proposals, readProposalId, type ProposalId } from './lib/proposals'
 import { nextFavoriteIds, readFavoriteIds, toUserMessage, validateEventDraft } from './lib/validate'
 import type { CommunityEvent, EventCategory, EventMode, NewEventInput } from './types'
 
@@ -122,13 +123,14 @@ function App() {
   const visibleEvents = useMemo(() => {
     const filtered = events.filter((event) => {
       if (event.status !== 'published') return false
+      if (!eventMatchesProposal(proposalId, event, { organizerIds: [localOrganizerId, user?.id], registrationIds: registrations })) return false
       if (tab === 'favoritos' && !favorites.includes(event.id)) return false
       if (category !== 'Todo' && event.category !== category) return false
       const text = `${event.title} ${event.description} ${event.organizer} ${event.category} ${event.location ?? ''}`.toLocaleLowerCase('es')
       return text.includes(query.trim().toLocaleLowerCase('es'))
     })
     return filtered.sort((a, b) => (newestFirst ? -1 : 1) * (new Date(a.startsAt).getTime() - new Date(b.startsAt).getTime()))
-  }, [events, tab, favorites, category, query, newestFirst])
+  }, [events, tab, favorites, category, query, newestFirst, proposalId, localOrganizerId, user, registrations])
 
   const selectedDayEvents = visibleEvents.filter((event) => bogotaKey(new Date(event.startsAt)) === bogotaKey(selectedDay))
   const upcoming = visibleEvents.filter((event) => new Date(event.startsAt).getTime() >= Date.now() - 60 * 60 * 1000).slice(0, 4)
@@ -159,6 +161,10 @@ function App() {
   async function toggleRegistration(event: CommunityEvent) {
     if (busyId) return
     const registered = registrations.includes(event.id)
+    if (!registered && new Date(event.endsAt).getTime() < Date.now()) {
+      notify('Este evento ya terminó.', 'error')
+      return
+    }
     if (!registered && event.capacity != null && event.attendeeCount >= event.capacity) {
       notify('El cupo de este evento ya está completo.', 'error')
       return
@@ -290,7 +296,7 @@ function App() {
           <div className="proposal-grid" role="radiogroup" aria-label="Opciones de la agenda">
             {proposals.map((item) => (
               <button key={item.id} className={item.id === proposalId ? 'proposal-card is-selected' : 'proposal-card'} type="button" role="radio" aria-checked={item.id === proposalId} onClick={() => chooseProposal(item.id)}>
-                <span className="panel-kicker">{item.kicker} {item.ready ? '· EN MARCHA' : '· SIGUIENTE'}</span>
+                <span className="panel-kicker">{item.kicker} · {item.badge}</span>
                 <strong>{item.name}</strong>
                 <em>{item.slogan}</em>
                 <span>{item.detail}</span>
@@ -313,7 +319,7 @@ function App() {
             <label className="search-field">
               <Search size={16} aria-hidden="true" />
               <input id="event-search" aria-label="Buscar eventos" placeholder="Busca por nombre, lugar o quien organiza" value={query} onChange={(event) => setQuery(event.target.value)} />
-              <kbd>{shortcut}</kbd>
+              {query ? <button className="search-clear" type="button" aria-label="Limpiar búsqueda" onClick={() => setQuery('')}>Limpiar</button> : <kbd>{shortcut}</kbd>}
             </label>
             <div className="filter-scroller" role="toolbar" aria-label="Filtrar por categoría">
               {categories.map((item) => (
@@ -398,8 +404,8 @@ function App() {
             ) : (
               <div className="empty-list">
                 <Compass size={22} />
-                <strong>{tab === 'favoritos' ? 'Todavía no hay guardados.' : 'Ningún evento coincide.'}</strong>
-                <span>{tab === 'favoritos' ? 'Usa el corazón de una ficha. Se guarda solo en este navegador.' : 'Prueba otra categoría o limpia la búsqueda.'}</span>
+                <strong>{tab === 'favoritos' ? 'Todavía no hay guardados.' : proposalId === 'personal' ? 'Tu vista personal está vacía.' : 'Ningún evento coincide.'}</strong>
+                <span>{tab === 'favoritos' ? 'Usa el corazón de una ficha. Se guarda solo en este navegador.' : proposalId === 'personal' ? 'Publica un encuentro o inscríbete en uno. La agenda de comunidad sigue teniendo el resto.' : 'Prueba otra categoría o limpia la búsqueda.'}</span>
                 {query && <button type="button" className="text-link" onClick={() => setQuery('')}>Limpiar búsqueda</button>}
               </div>
             )}
@@ -448,6 +454,7 @@ function EventCard({ event, favorite, registered, busy, onFavorite, onRegister, 
   compact?: boolean
 }) {
   const full = event.capacity != null && event.attendeeCount >= event.capacity && !registered
+  const ended = new Date(event.endsAt).getTime() < Date.now()
   return (
     <article className={`event-card accent-${event.accent}${compact ? ' compact' : ''}`}>
       <p className="event-date"><span>{new Intl.DateTimeFormat('es-CO', { timeZone: 'America/Bogota', day: '2-digit' }).format(new Date(event.startsAt))}</span><small>{new Intl.DateTimeFormat('es-CO', { timeZone: 'America/Bogota', month: 'short' }).format(new Date(event.startsAt)).replace('.', '')}</small></p>
@@ -458,8 +465,8 @@ function EventCard({ event, favorite, registered, busy, onFavorite, onRegister, 
         <p className="event-info"><span><Clock3 size={13} /> {timeLabel(event.startsAt)}</span><span>{event.mode === 'Virtual' ? <Compass size={13} /> : <MapPin size={13} />} {event.location ?? 'En línea'}</span></p>
         <div className="event-card-foot">
           <span className="attendee-count"><Users size={13} /> {event.attendeeCount}{event.capacity ? ` / ${event.capacity}` : ''}</span>
-          <button className={registered ? 'rsvp-button registered' : 'rsvp-button'} type="button" disabled={busy || full} onClick={() => onRegister(event)}>
-            {registered ? <><Check size={14} /> Inscrito</> : full ? 'Cupo lleno' : <><TicketCheck size={14} /> Me apunto</>}
+          <button className={registered ? 'rsvp-button registered' : 'rsvp-button'} type="button" disabled={busy || (!registered && (full || ended))} onClick={() => onRegister(event)}>
+            {registered ? <><Check size={14} /> Inscrito</> : ended ? 'Ya terminó' : full ? 'Cupo lleno' : <><TicketCheck size={14} /> Me apunto</>}
           </button>
         </div>
       </div>
@@ -505,6 +512,15 @@ function CreateEventModal({ onClose, onSubmit, onError }: { onClose: () => void;
   const categoriesForSelect: EventCategory[] = ['Comunidad', 'Taller', 'Reunión', 'Cultura', 'Aprendizaje']
   const minStart = bogotaDateTimeInput(new Date(Date.now() + 5 * 60 * 1000))
 
+  function clearError(field: string) {
+    setErrors((current) => {
+      if (!current[field]) return current
+      const next = { ...current }
+      delete next[field]
+      return next
+    })
+  }
+
   async function submit(event: FormEvent) {
     event.preventDefault()
     const draft = { title, description, organizer, start, end, mode, location, meetingUrl, capacity }
@@ -540,44 +556,44 @@ function CreateEventModal({ onClose, onSubmit, onError }: { onClose: () => void;
       <p className="modal-intro">Los campos con asterisco son obligatorios. Las fechas usan la hora de Bogotá y se guardan en hora universal.</p>
       <form className="event-form" onSubmit={submit} noValidate>
         <label className="span-two">Nombre del evento *
-          <input autoFocus maxLength={90} value={title} aria-invalid={Boolean(errors.title)} aria-describedby={errors.title ? 'err-title' : undefined} onChange={(event) => setTitle(event.target.value)} placeholder="Taller abierto de archivo barrial" />
+          <input autoFocus maxLength={90} value={title} aria-invalid={Boolean(errors.title)} aria-describedby={errors.title ? 'err-title' : undefined} onChange={(event) => { setTitle(event.target.value); clearError('title') }} placeholder="Taller abierto de archivo barrial" />
           {errors.title && <small id="err-title">{errors.title}</small>}
         </label>
         <label className="span-two">Descripción *
-          <textarea rows={3} maxLength={500} value={description} aria-invalid={Boolean(errors.description)} aria-describedby="desc-hint" onChange={(event) => setDescription(event.target.value)} placeholder="Qué va a pasar, para quién y qué conviene llevar." />
+          <textarea rows={3} maxLength={500} value={description} aria-invalid={Boolean(errors.description)} aria-describedby="desc-hint" onChange={(event) => { setDescription(event.target.value); clearError('description') }} placeholder="Qué va a pasar, para quién y qué conviene llevar." />
           <small id="desc-hint">{errors.description || `${description.trim().length}/500`}</small>
         </label>
         <label>Categoría
           <select value={category} onChange={(event) => setCategory(event.target.value as EventCategory)}>{categoriesForSelect.map((item) => <option key={item}>{item}</option>)}</select>
         </label>
         <label>Modalidad
-          <select value={mode} onChange={(event) => setMode(event.target.value as EventMode)}>{(['Presencial', 'Virtual', 'Híbrido'] as EventMode[]).map((item) => <option key={item}>{item}</option>)}</select>
+          <select value={mode} onChange={(event) => { const next = event.target.value as EventMode; setMode(next); if (next === 'Virtual') clearError('location'); if (next === 'Presencial') clearError('meetingUrl') }}>{(['Presencial', 'Virtual', 'Híbrido'] as EventMode[]).map((item) => <option key={item}>{item}</option>)}</select>
         </label>
         <label>Inicio *
-          <input type="datetime-local" min={minStart} value={start} aria-invalid={Boolean(errors.start)} aria-describedby={errors.start ? 'err-start' : undefined} onChange={(event) => setStart(event.target.value)} />
+          <input type="datetime-local" min={minStart} value={start} aria-invalid={Boolean(errors.start)} aria-describedby={errors.start ? 'err-start' : undefined} onChange={(event) => { setStart(event.target.value); clearError('start') }} />
           {errors.start && <small id="err-start">{errors.start}</small>}
         </label>
         <label>Cierre *
-          <input type="datetime-local" min={start || minStart} value={end} aria-invalid={Boolean(errors.end)} aria-describedby={errors.end ? 'err-end' : undefined} onChange={(event) => setEnd(event.target.value)} />
+          <input type="datetime-local" min={start || minStart} value={end} aria-invalid={Boolean(errors.end)} aria-describedby={errors.end ? 'err-end' : undefined} onChange={(event) => { setEnd(event.target.value); clearError('end') }} />
           {errors.end && <small id="err-end">{errors.end}</small>}
         </label>
         <label>Organiza *
-          <input maxLength={60} value={organizer} aria-invalid={Boolean(errors.organizer)} aria-describedby={errors.organizer ? 'err-organizer' : undefined} onChange={(event) => setOrganizer(event.target.value)} placeholder="Nombre de la persona o del colectivo" />
+          <input maxLength={60} value={organizer} aria-invalid={Boolean(errors.organizer)} aria-describedby={errors.organizer ? 'err-organizer' : undefined} onChange={(event) => { setOrganizer(event.target.value); clearError('organizer') }} placeholder="Nombre de la persona o del colectivo" />
           {errors.organizer && <small id="err-organizer">{errors.organizer}</small>}
         </label>
         <label>Cupo
-          <input inputMode="numeric" value={capacity} aria-invalid={Boolean(errors.capacity)} aria-describedby={errors.capacity ? 'err-capacity' : 'cap-hint'} onChange={(event) => setCapacity(event.target.value)} placeholder="Vacío si no hay límite" />
+          <input inputMode="numeric" value={capacity} aria-invalid={Boolean(errors.capacity)} aria-describedby={errors.capacity ? 'err-capacity' : 'cap-hint'} onChange={(event) => { setCapacity(event.target.value); clearError('capacity') }} placeholder="Vacío si no hay límite" />
           <small id={errors.capacity ? 'err-capacity' : 'cap-hint'}>{errors.capacity || 'Número entero. Vacío significa sin límite.'}</small>
         </label>
         {mode !== 'Virtual' && (
           <label className="span-two">Lugar *
-            <input maxLength={120} value={location} aria-invalid={Boolean(errors.location)} aria-describedby={errors.location ? 'err-location' : undefined} onChange={(event) => setLocation(event.target.value)} placeholder="Espacio y barrio" />
+            <input maxLength={120} value={location} aria-invalid={Boolean(errors.location)} aria-describedby={errors.location ? 'err-location' : undefined} onChange={(event) => { setLocation(event.target.value); clearError('location') }} placeholder="Espacio y barrio" />
             {errors.location && <small id="err-location">{errors.location}</small>}
           </label>
         )}
         {mode !== 'Presencial' && (
           <label className="span-two">Enlace de reunión *
-            <input type="url" inputMode="url" maxLength={300} value={meetingUrl} aria-invalid={Boolean(errors.meetingUrl)} aria-describedby={errors.meetingUrl ? 'err-link' : 'link-hint'} onChange={(event) => setMeetingUrl(event.target.value)} placeholder="https://meet.example.com/sala-comun" />
+            <input type="url" inputMode="url" maxLength={300} value={meetingUrl} aria-invalid={Boolean(errors.meetingUrl)} aria-describedby={errors.meetingUrl ? 'err-link' : 'link-hint'} onChange={(event) => { setMeetingUrl(event.target.value); clearError('meetingUrl') }} placeholder="https://meet.example.com/sala-comun" />
             <small id={errors.meetingUrl ? 'err-link' : 'link-hint'}>{errors.meetingUrl || 'https, con sala o código. No pegues contraseñas dentro del enlace.'}</small>
           </label>
         )}
@@ -649,27 +665,37 @@ function EventModal({ event, isFavorite, isRegistered, canSeeMeeting, busy, onCl
   onRegister: () => void
 }) {
   const full = event.capacity != null && event.attendeeCount >= event.capacity && !isRegistered
+  const ended = new Date(event.endsAt).getTime() < Date.now()
+  const [confirmCancel, setConfirmCancel] = useState(false)
   const when = `${dateLabel(event.startsAt, { weekday: 'long', day: 'numeric', month: 'long' })} · ${timeLabel(event.startsAt)} a ${timeLabel(event.endsAt)}`
 
   function downloadCalendar() {
-    const stamp = (value: string) => new Date(value).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '')
-    const escapeIcs = (value: string) => value.replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/,/g, '\\,').replace(/;/g, '\\;')
-    const place = event.location ?? (canSeeMeeting && event.meetingUrl ? event.meetingUrl : 'En línea, enlace tras inscribirte')
-    const lines = [
-      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Agenda Comun//ES', 'CALSCALE:GREGORIAN',
-      'BEGIN:VEVENT', `UID:${event.id}@agenda-comun`, `DTSTAMP:${stamp(new Date().toISOString())}`,
-      `DTSTART:${stamp(event.startsAt)}`, `DTEND:${stamp(event.endsAt)}`,
-      `SUMMARY:${escapeIcs(event.title)}`, `DESCRIPTION:${escapeIcs(event.description)}`, `LOCATION:${escapeIcs(place)}`,
-      'END:VEVENT', 'END:VCALENDAR',
-    ]
-    const blob = new Blob([lines.join('\r\n')], { type: 'text/calendar;charset=utf-8' })
+    const ics = buildIcs({
+      id: event.id,
+      title: event.title,
+      description: event.description,
+      startsAt: event.startsAt,
+      endsAt: event.endsAt,
+      location: event.location,
+      meetingUrl: event.meetingUrl,
+      includeMeetingLink: canSeeMeeting,
+    })
+    const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const anchor = document.createElement('a')
-    const slug = event.title.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'evento'
     anchor.href = url
-    anchor.download = `${slug}.ics`
+    anchor.download = icsFileName(event.title)
     anchor.click()
     URL.revokeObjectURL(url)
+  }
+
+  function requestRegistration() {
+    if (isRegistered && !confirmCancel) {
+      setConfirmCancel(true)
+      return
+    }
+    setConfirmCancel(false)
+    onRegister()
   }
 
   return (
@@ -688,7 +714,7 @@ function EventModal({ event, isFavorite, isRegistered, canSeeMeeting, busy, onCl
           <div><dt>Cupo</dt><dd><TicketCheck size={15} /> {event.attendeeCount}{event.capacity ? ` de ${event.capacity}` : ' sin límite'}</dd></div>
         </dl>
         <div className="event-modal-actions">
-          <button className="button-dark" type="button" disabled={busy || full} onClick={onRegister}>{isRegistered ? 'Cancelar asistencia' : full ? 'Cupo lleno' : 'Quiero ir'}</button>
+          <button className="button-dark" type="button" disabled={busy || (!isRegistered && (full || ended))} onClick={requestRegistration}>{isRegistered ? (confirmCancel ? 'Sí, cancelar asistencia' : 'Cancelar asistencia') : ended ? 'Ya terminó' : full ? 'Cupo lleno' : 'Quiero ir'}</button>
           <button className={isFavorite ? 'outline-button fav-on' : 'outline-button'} type="button" aria-pressed={isFavorite} onClick={onFavorite}><Heart size={15} fill={isFavorite ? 'currentColor' : 'none'} /> {isFavorite ? 'Guardado' : 'Guardar'}</button>
           <button className="outline-button" type="button" onClick={downloadCalendar}><CalendarDays size={15} /> Archivo ICS</button>
         </div>

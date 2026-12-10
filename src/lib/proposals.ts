@@ -8,6 +8,7 @@ export type Proposal = {
   detail: string
   includes: string
   ready: boolean
+  badge: string
 }
 
 export const proposals: Proposal[] = [
@@ -17,8 +18,9 @@ export const proposals: Proposal[] = [
     name: 'Agenda personal',
     slogan: 'Tu tiempo, sin perder el hilo.',
     detail: 'Eventos privados, un calendario propio y el recordatorio en este dispositivo.',
-    includes: 'Misma base. Todavía no separa una agenda solo tuya.',
+    includes: 'Muestra solo lo que publicas o aquello a lo que te inscribes.',
     ready: false,
+    badge: 'TU VISTA',
   },
   {
     id: 'comunidad',
@@ -28,6 +30,7 @@ export const proposals: Proposal[] = [
     detail: 'Presencial, virtual e híbrido, con cupo, inscripción y enlace para quien ya está dentro.',
     includes: 'Es la opción en marcha: calendario, filtros, guardados y archivo ICS.',
     ready: true,
+    badge: 'EN MARCHA',
   },
   {
     id: 'organizacion',
@@ -37,6 +40,7 @@ export const proposals: Proposal[] = [
     detail: 'Más de una comunidad, con roles y permisos, sin rehacer el registro.',
     includes: 'Queda preparada en el esquema. No es un segundo producto.',
     ready: false,
+    badge: 'SIGUIENTE',
   },
 ]
 
@@ -48,4 +52,10 @@ export function readProposalId(raw: string | null): ProposalId {
 
 export function proposalById(id: ProposalId): Proposal {
   return proposals.find((item) => item.id === id) ?? proposals[1]
+}
+
+export function eventMatchesProposal(proposalId: ProposalId, event: { id: string; organizerId: string | null }, viewer: { organizerIds: Array<string | null | undefined>; registrationIds: string[] }): boolean {
+  if (proposalId !== 'personal') return true
+  const organizers = viewer.organizerIds.filter((id): id is string => Boolean(id))
+  return (event.organizerId !== null && organizers.includes(event.organizerId)) || viewer.registrationIds.includes(event.id)
 }

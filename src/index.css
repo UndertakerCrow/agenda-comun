@@ -224,6 +224,7 @@ h2 { margin-top: 8px; font-family: var(--display); font-size: clamp(28px, 4vw, 4
 .search-field input:focus { outline: none; }
 .search-field:focus-within { outline: 2px solid var(--ink); outline-offset: 2px; }
 kbd { font-family: var(--mono); font-size: 11px; border: 1px solid var(--rule); padding: 2px 5px; color: var(--muted); }
+.search-clear { border: 0; background: transparent; min-height: 32px; padding: 0 4px; color: var(--oxide); }
 .filter-scroller { display: flex; flex-wrap: wrap; gap: 6px; }
 .filter-chip.selected { background: var(--ink); color: var(--panel); border-color: var(--ink); }
 .sort-button { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; }

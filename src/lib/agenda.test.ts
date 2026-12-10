@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { addBogotaMonths, bogotaDateTimeToIso, bogotaKey, bogotaMonthGrid } from './bogota'
-import { proposalById, proposals, readProposalId } from './proposals'
+import { buildIcs, icsFileName } from './ics'
+import { eventMatchesProposal, proposalById, proposals, readProposalId } from './proposals'
 import { AppError, assertEventInput, meetingLinkError, nextFavoriteIds, readFavoriteIds, toUserMessage, validateEventDraft } from './validate'
 import type { EventDraft } from './validate'
 
@@ -96,5 +97,52 @@ describe('nombres, enlaces y favoritos', () => {
       meetingUrl: null,
       capacity: null,
     })).toThrow(AppError)
+  })
+})
+
+describe('vista personal y archivo ICS', () => {
+  it('la vista personal deja fuera los eventos ajenos', () => {
+    const viewer = { organizerIds: ['device-1'], registrationIds: ['demo-2'] }
+    expect(eventMatchesProposal('personal', { id: 'demo-1', organizerId: null }, viewer)).toBe(false)
+    expect(eventMatchesProposal('personal', { id: 'demo-2', organizerId: null }, viewer)).toBe(true)
+    expect(eventMatchesProposal('personal', { id: 'local-1', organizerId: 'device-1' }, viewer)).toBe(true)
+    expect(eventMatchesProposal('comunidad', { id: 'demo-1', organizerId: null }, viewer)).toBe(true)
+  })
+
+  it('el ICS no revela el enlace si la persona no está autorizada', () => {
+    const hidden = buildIcs({
+      id: 'demo-2',
+      title: 'Taller, abierto',
+      description: 'Una línea\ny otra',
+      startsAt: '2026-12-22T23:00:00.000Z',
+      endsAt: '2026-12-23T00:30:00.000Z',
+      location: null,
+      meetingUrl: 'https://meet.example.com/sala',
+      includeMeetingLink: false,
+      now: new Date('2026-12-10T17:00:00.000Z'),
+    })
+    expect(hidden).not.toContain('meet.example.com')
+    expect(hidden).toContain('SUMMARY:Taller\\, abierto')
+    expect(hidden).toContain('DTSTART:20261222T230000Z')
+    expect(hidden.endsWith('\r\n')).toBe(true)
+    expect(hidden.split('\r\n').every((line) => new TextEncoder().encode(line).length <= 75)).toBe(true)
+  })
+
+  it('el ICS incluye el enlace solo cuando corresponde y dobla las líneas largas', () => {
+    const shown = buildIcs({
+      id: 'demo-2',
+      title: 'Taller',
+      description: 'Descripción '.repeat(20),
+      startsAt: '2026-12-22T23:00:00.000Z',
+      endsAt: '2026-12-23T00:30:00.000Z',
+      location: 'Sala 2',
+      meetingUrl: 'https://meet.example.com/sala',
+      includeMeetingLink: true,
+      now: new Date('2026-12-10T17:00:00.000Z'),
+    })
+    expect(shown.replace(/\r\n /g, '')).toContain('https://meet.example.com/sala')
+    expect(shown).toContain('\r\n ')
+    expect(icsFileName('Café de ideas')).toBe('cafe-de-ideas.ics')
+    expect(icsFileName('***')).toBe('evento.ics')
   })
 })
