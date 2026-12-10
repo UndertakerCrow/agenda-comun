@@ -8,7 +8,7 @@ create extension if not exists pgcrypto;
 create or replace function public.touch_updated_at()
 returns trigger
 language plpgsql
-set search_path = public
+set search_path = ''
 as $$
 begin
   new.updated_at = now();
@@ -67,7 +67,7 @@ for each row execute function public.touch_updated_at();
 create or replace function public.validate_community_event()
 returns trigger
 language plpgsql
-set search_path = public
+set search_path = ''
 as $$
 begin
   if char_length(btrim(new.title)) < 3 or char_length(btrim(new.title)) > 90
@@ -127,7 +127,8 @@ for each row execute function public.validate_community_event();
 create or replace function public.enforce_event_capacity()
 returns trigger
 language plpgsql
-set search_path = public
+security definer
+set search_path = ''
 as $$
 declare
   event_capacity integer;
@@ -166,16 +167,14 @@ create trigger event_registrations_capacity
 before insert on public.event_registrations
 for each row execute function public.enforce_event_capacity();
 
-create or replace function public.attendee_count(event_id uuid)
+create or replace function public.attendee_count(target_event_id uuid)
 returns integer
 language sql
 stable
 security definer
-set search_path = public
+set search_path = ''
 as $$
-  select count(*)::integer
-  from public.event_registrations
-  where event_registrations.event_id = attendee_count.event_id;
+  select count(*)::integer from public.event_registrations r where r.event_id = target_event_id;
 $$;
 
 create or replace function public.my_meeting_links()
@@ -183,7 +182,7 @@ returns table (event_id uuid, meeting_url text)
 language sql
 stable
 security definer
-set search_path = public
+set search_path = ''
 as $$
   select e.id, e.meeting_url
   from public.community_events e
@@ -201,6 +200,7 @@ $$;
 
 revoke all on function public.attendee_count(uuid) from public;
 revoke all on function public.my_meeting_links() from public;
+revoke all on function public.enforce_event_capacity() from public, anon, authenticated;
 grant execute on function public.attendee_count(uuid) to anon, authenticated;
 grant execute on function public.my_meeting_links() to authenticated;
 
